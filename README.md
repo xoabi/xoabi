@@ -64,6 +64,14 @@ The bytes on the monitor just before the cat shows up are the first eight bytes 
 
 </details>
 
+<details>
+<summary><b>Exhibit G</b>: Activity logs</summary>
+<br>
+
+<img src="./activity.svg" width="100%" alt="GitHub activity">
+
+</details>
+
 ---
 
 <p align="center">
