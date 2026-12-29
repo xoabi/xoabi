@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="./assets/header.svg" width="100%" alt="Abijith Anna, also xoabi or .abyzz. Digital forensics, incident response and threat hunting.">
+  <img src="./header.svg" width="100%" alt="Abijith Anna, also xoabi or .abyzz. Digital forensics, incident response and threat hunting.">
 </p>
 
 <p align="center">
