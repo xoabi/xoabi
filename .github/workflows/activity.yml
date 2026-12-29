@@ -1,0 +1,131 @@
+name: Refresh activity monitor
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/activity.yml'
+  schedule:
+    - cron: '27 1 * * *'
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: activity-monitor
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Render activity from GitHub
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PYTHON'
+          import datetime as dt, json, os, urllib.request
+          from pathlib import Path
+
+          CAT='<style>@keyframes k55{0.00000%{transform:scale(1,1)}25.66667%{transform:scale(1,1)}26.33333%{transform:scale(1,0.25)}27.22222%{transform:scale(1,1)}50.00000%{transform:scale(1,1)}50.50000%{transform:scale(1,0.25)}51.55556%{transform:scale(1,1)}84.44444%{transform:scale(1,1)}85.00000%{transform:scale(1,0.25)}86.00000%{transform:scale(1,1)}100.00000%{transform:scale(1,1)}}@keyframes k56{0.00000%{transform:translate(0px,0px)}16.66667%{transform:translate(0px,0px)}22.22222%{transform:translate(0px,1px)}27.77778%{transform:translate(0px,0px)}33.33333%{transform:translate(0px,-1px)}38.88889%{transform:translate(0px,0px)}44.44444%{transform:translate(0px,1px)}50.00000%{transform:translate(0px,0px)}55.55556%{transform:translate(0px,-1px)}61.11111%{transform:translate(0px,0px)}66.66667%{transform:translate(0px,1px)}72.22222%{transform:translate(0px,0px)}77.77778%{transform:translate(0px,-1px)}83.33333%{transform:translate(0px,0px)}88.88889%{transform:translate(0px,1px)}94.44444%{transform:translate(0px,0px)}100.00000%{transform:translate(0px,0px)}}</style><defs><g id="kitty"><path d="M2 0H4V1H5V2H6V3H11V2H12V1H13V0H15V4H16V10H15V11H14V12H13V14H14V16H15V19H14V20H3V19H2V16H3V14H4V12H3V11H2V10H1V4H2Z" fill="#ff993d" /><path d="M3 2h1v1h1v1H3ZM14 2h-1v1h-1v1h2Z" fill="#20130f" /><path d="M6 3h1v2H6ZM8 3h1v3H8ZM10 3h1v2h-1ZM1 6h2v1H1ZM14 6h2v1h-2ZM1 8h2v1H1ZM14 8h2v1h-2Z" fill="#b0551a" /><path d="M6 9h5v1h1v2H5v-2h1ZM6 14h5v1h1v4H5v-4h1Z" fill="#fff0d6" /><path d="M8 9h1v1H8ZM7 10h1v1H7ZM9 10h1v1H9ZM4 12h9v1H4ZM6 17h1v3H6ZM10 17h1v3H10Z" fill="#20130f" /><rect x="8" y="13" width="1" height="1" rx="0" fill="#fff0d6"/><g transform="translate(0 9) scale(1)"><g style="transform:scale(1,1);animation:k55 18s linear infinite"><rect x="4" y="-2" width="2" height="2" rx="0" fill="#130f12"/><rect x="11" y="-2" width="2" height="2" rx="0" fill="#130f12"/></g></g><g style="transform:translate(0px,0px);animation:k56 18s steps(1,end) infinite"><path d="M14 17H17V13H18V12H20V15H19V18H18V19H14Z" fill="#ff993d" /><rect x="18" y="12" width="2" height="2" rx="0" fill="#fff0d6"/></g></g></defs>'
+
+          def collect():
+              end=dt.datetime.now(dt.timezone.utc).date()-dt.timedelta(days=1)
+              start=end-dt.timedelta(days=363)
+              query="""query Activity($login:String!, $start:DateTime!, $end:DateTime!){
+                user(login:$login){
+                  login
+                  contributionsCollection(from:$start, to:$end){
+                    contributionCalendar{totalContributions weeks{contributionDays{date contributionCount}}}
+                  }
+                  repositories(privacy:PUBLIC,ownerAffiliations:[OWNER]){totalCount}
+                }
+              }"""
+              login=os.environ['GITHUB_REPOSITORY_OWNER']
+              params=dict(login=login,start=f'{start}T00:00:00Z',end=f'{end}T23:59:59Z')
+              req=urllib.request.Request('https://api.github.com/graphql',data=json.dumps(dict(query=query,variables=params)).encode(),headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Content-Type':'application/json'})
+              with urllib.request.urlopen(req,timeout=30) as response:
+                  result=json.load(response)
+              if result.get('errors'): raise RuntimeError(result['errors'])
+              return checked(result['data']['user'],login,start)
+
+          def checked(user,login,start):
+              if user['login'].lower()!=login.lower(): raise ValueError('Unexpected account')
+              cal=user['contributionsCollection']['contributionCalendar']
+              dates={}
+              for week in cal['weeks']:
+                  for entry in week['contributionDays']:
+                      day=dt.date.fromisoformat(entry['date'])
+                      value=entry['contributionCount']
+                      if day in dates or type(value)!=int or value<0: raise ValueError('Invalid daily data')
+                      dates[day]=value
+              if sum(dates.values())!=cal['totalContributions']: raise ValueError('GitHub total mismatch')
+              days=[dates[start+dt.timedelta(days=i)] for i in range(364)]
+              if sum(days)!=cal['totalContributions']: raise ValueError('Unexpected date range')
+              repos=user['repositories']['totalCount']
+              if type(repos)!=int or repos<0: raise ValueError('Invalid repository count')
+              return start,days,repos
+
+          def metrics(days):
+              if len(days)!=364: raise ValueError('Expected 52 seven-day periods')
+              weeks=[sum(days[i:i+7]) for i in range(0,364,7)]
+              streak=best=0
+              for n in days:
+                  streak=streak+1 if n else 0
+                  best=max(streak,best)
+              return weeks,sum(days),sum(n>0 for n in days),best
+
+          def card(start,days,repos,sample=False):
+              weeks,total,active,best=metrics(days)
+              high=max(weeks)
+              peak=max(i for i,n in enumerate(weeks) if n==high) if high else 26
+              x=lambda i:55+20*i
+              date=lambda i:(start+dt.timedelta(days=i)).strftime('%d %b %Y').lstrip('0')
+              span=date(0)+' – '+date(363)
+              label='Sample data   /   '+span if sample else span
+              back='#110f10'; amber='#ff9b43'; cream='#fff0dc'; muted='#c5b5a5'
+              a=[f'''<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1130 423" width="1130" height="423" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif">
+              <title>{label}. {total} contributions over 52 weeks. {active} active days. Longest streak in this period: {best} days. {repos} owned public repositories, including forks.</title>
+              <rect width="1130" height="423" rx="16" fill="{back}"/>
+              <defs><linearGradient id="copper" x2="0" y2="1"><stop stop-color="#ffc17d"/><stop offset="1" stop-color="#bc5628"/></linearGradient>
+              <linearGradient id="beam"><stop stop-color="#ffa251" stop-opacity="0"/><stop offset="1" stop-color="#ffbe77" stop-opacity=".16"/></linearGradient>
+              <clipPath id="field"><rect x="47" y="149" width="1036" height="130"/></clipPath></defs>
+              <style>
+              @keyframes sweep{{0%{{transform:translateX(-12px)}}55%{{transform:translateX(1030px)}}82%,100%{{transform:translateX({peak*20}px)}}0%,100%{{opacity:0}}10%,90%{{opacity:1}}}}
+              .scan{{animation:sweep 12s ease-in-out infinite}}
+              @media(prefers-reduced-motion:reduce){{*{{animation:none!important}}.scan{{opacity:0}}}}
+              </style>''']
+              a.append(CAT)
+              def text(x,y,s,size,c=cream,anchor='start',weight=400):
+                  a.append(f'<text x="{x}" y="{y}" font-size="{size}" fill="{c}" text-anchor="{anchor}" font-weight="{weight}">{s}</text>')
+              text(48,56,'Weekly contributions',30,cream,weight=600)
+              text(1082,55,label,21,amber if sample else muted,'end')
+              for y in (151,212,274):
+                  a.append(f'<path d="M48 {y}h1034" stroke="#362920"/>')
+              for i,n in enumerate(weeks):
+                  h=122*n/max(1,high)
+                  col=cream if i==peak and high else 'url(#copper)' if n else '#544137'
+                  a.append(f'<rect x="{x(i)-6}" y="{274-h:.2f}" width="12" height="{h if n else 2:.2f}" rx="2" fill="{col}"><title>{date(i*7)} – {date(i*7+6)}: {n}</title></rect>')
+              a.append('<g clip-path="url(#field)"><g class="scan"><rect x="-35" y="150" width="90" height="128" fill="url(#beam)"/><path d="M55 150v128" stroke="#ffe9cc" stroke-width="2"/></g></g>')
+              a.append(f'<use xlink:href="#kitty" transform="translate({x(peak)-26} {86 if high else 205}) scale(3)"/>')
+              if high:
+                  direction=1 if peak<26 else -1
+                  text(x(peak)+direction*48,130,f'{high:,}  ·  {date(peak*7)[:-5]} – {date(peak*7+6)[:-5]}',21,amber,'start' if direction>0 else 'end')
+              for i in range(4):
+                  xx=48+i*269
+                  name=['Contributions','Active days','Longest streak','Public repos'][i]
+                  value=[f'{total:,}',f'{active}',str(best)+'d',f'{repos:,}'][i]
+                  text(xx,354,value,44,cream,weight=600)
+                  text(xx,388,name,22,muted)
+              return ''.join(a)+'</svg>'
+
+          if __name__=='__main__':
+              start,days,repos=collect()
+              print('Verified GitHub calendar:',start,'through',start+dt.timedelta(days=363),sum(days),'contributions;',repos,'owned public repositories including forks')
+              Path('activity.svg').write_text(card(start,days,repos))
+          PYTHON
+      - name: Publish only the generated chart
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- activity.svg
+          git diff --cached --quiet && exit 0
+          git commit -m 'Refresh activity monitor'
+          git push
